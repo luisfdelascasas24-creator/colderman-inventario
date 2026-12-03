@@ -77,6 +77,10 @@ const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&
 const hoy=()=>new Date().toLocaleString('es-CL');
 const TIPOS={dev:['Devolución recibida, sin nota de crédito',1],sinsalida:['Ingreso físico no registrado en Bsale',1],entrega:['Entregado sin guía/factura',-1],prestamo:['Préstamo o muestra',-1],garantia:['Enviado a garantía/proveedor',-1],facturado:['Facturado, aún sin retirar',1]};
 const CAUSAS=['Sin explicación (investigar)','Error de conteo anterior','Despacho equivocado (otro código)','Venta o salida sin registrar','Devolución sin registrar','Mal ubicado en bodega','Dañado / garantía','Otro'];
+const BODEGAS=['Compresores','Evaporadores','Herramientas','Condensadores','Equipos eléctricos','Sin asignar'];
+const DEF={'COMPRESOR':'Compresores','COMPRESORES':'Compresores','EVAPORADOR':'Evaporadores','EVAPORADORES':'Evaporadores','HERRAMIENTAS':'Herramientas','CONDENSADOR':'Condensadores','CONDENSADORES':'Condensadores','EQUIPO ELECTRICO':'Equipos eléctricos'};
+const bodegaDe=c=>(D.mapa||{})[c]||DEF[c.trim().toUpperCase()]||'Sin asignar';
+function asignar(n,b){const c=[...new Set(D.prod.map(p=>p.cat))].sort()[n];D.mapa={...D.mapa,[c]:b};save()}
 const ajuste=sku=>D.mov.filter(m=>m.sku===sku&&!m.cerrado).reduce((a,m)=>a+TIPOS[m.tipo][1]*m.cant,0);
 let tab='contar',q='';
 const TABS={contar:'Contar',mov:'Movimientos',hist:'Historial',datos:'Datos'};
@@ -89,10 +93,10 @@ function contar(){
  const m=$('main'),a=D.act;
  if(!D.prod.length){m.innerHTML='<div class="c">Primero conecta Bsale en la pestaña <b>Datos</b>.</div>';return}
  if(!a){
-  const cats=[...new Set(D.prod.map(p=>p.cat))].sort();
+  
   m.innerHTML=`<div class="c"><h3>Nuevo conteo</h3><small>Stock cargado: ${esc(D.fecha)}. Con Bsale conectado, se actualiza solo al empezar.</small>
-  <select id="cat">${cats.map(c=>`<option>${esc(c)}</option>`).join('')}</select>
-  <select id="rango"><option value="pocas">Solo productos con 1 a 3 unidades</option><option value="todos">Todos los productos de la categoría</option></select>
+  <select id="cat">${BODEGAS.map(b=>`<option value="${b}">Bodega: ${b}</option>`).join('')}</select>
+  <select id="rango"><option value="pocas">Solo productos con 1 a 3 unidades</option><option value="todos">Todos los productos de la bodega</option></select>
   <input id="quien" placeholder="¿Quién cuenta?">
   <button class="b" onclick="iniciar(this)">Empezar conteo</button></div>`;return}
  m.innerHTML=`<div class="c"><h3>${esc(a.cat)}</h3><small>${esc(a.quien)} · ${esc(a.inicio)} · Conteo ciego: no se muestra el stock del sistema</small>
@@ -106,8 +110,8 @@ async function iniciar(btn){
  if(CFG.url&&CFG.office){btn.disabled=true;btn.textContent='Consultando Bsale…';
   try{await sincronizar()}catch(e){alert('No se inició el conteo: '+e.message);render();return}
   if(D.act||tab!=='contar')return;}
- const sel=D.prod.filter(p=>p.cat===cat&&(!pocas||(p.stock>=1&&p.stock<=3)));
- if(!sel.length){alert('No hay productos de esa categoría con ese filtro');render();return}
+ const sel=D.prod.filter(p=>bodegaDe(p.cat)===cat&&(!pocas||(p.stock>=1&&p.stock<=3)));
+ if(!sel.length){alert('No hay productos en esa bodega con ese filtro');render();return}
  D.act={cat:pocas?cat+' (1 a 3 unidades)':cat,quien,inicio:hoy(),rev:false,items:sel.map(p=>({sku:p.sku,nom:p.nom,sis:p.stock,aj:ajuste(p.sku),c:'',c2:'',causa:'',nota:''}))};
  D.act.items.sort((x,y)=>(y.sis===1)-(x.sis===1)||x.sku.localeCompare(y.sku));
  save();render();
@@ -175,7 +179,8 @@ function excel(n){
  XLSX.writeFile(wb,`Inventario ${h.cat.replace(/[^\p{L}\p{N} ]/gu,'')} ${h.fin.slice(0,10).replace(/\//g,'-')}.xlsx`);
 }
 function datos(){
- $('main').innerHTML=`<div class="c"><h3>1. Conexión con Bsale</h3><input id="url" placeholder="URL del Worker" value="${esc(CFG.url)}"><input id="key" type="password" placeholder="Clave de la app" value="${esc(CFG.key)}">
+ $('main').innerHTML=`<div class="c"><details><summary><b>Qué categorías hay en cada bodega</b></summary>${[...new Set(D.prod.map(p=>p.cat))].sort().map((c,n)=>`<small>${esc(c)}</small><select onchange="asignar(${n},this.value)">${BODEGAS.map(b=>`<option ${bodegaDe(c)===b?'selected':''}>${b}</option>`).join('')}</select>`).join('')}</details></div>
+ <div class="c"><h3>1. Conexión con Bsale</h3><input id="url" placeholder="URL del Worker" value="${esc(CFG.url)}"><input id="key" type="password" placeholder="Clave de la app" value="${esc(CFG.key)}">
  <button class="b s" onclick="conectar(this)">Conectar</button><select id="bod" onchange="CFG.office=this.value;saveCfg()"><option value="${esc(CFG.office)}">${CFG.office?'Bodega guardada (ID '+esc(CFG.office)+')':'Primero toca Conectar'}</option></select>
  <button class="b" onclick="actualizar(this)">Actualizar stock desde Bsale</button></div><div class="c"><h3>Alternativa: cargar Excel</h3><input type="file" accept=".xlsx,.xls,.csv" onchange="leer(this.files[0])"><div id="map"></div><small>${D.prod.length} productos cargados ${D.fecha?'el '+esc(D.fecha):''}</small></div>
  <div class="c"><h3>2. Respaldo</h3><button class="b" onclick="respaldo()">Descargar respaldo</button><small>Restaurar respaldo:</small><input type="file" accept=".json" onchange="restaurar(this.files[0])"></div>`;
