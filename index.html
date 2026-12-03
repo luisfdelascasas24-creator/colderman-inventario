@@ -92,6 +92,7 @@ function contar(){
   const cats=[...new Set(D.prod.map(p=>p.cat))].sort();
   m.innerHTML=`<div class="c"><h3>Nuevo conteo</h3><small>Stock cargado: ${esc(D.fecha)}. Con Bsale conectado, se actualiza solo al empezar.</small>
   <select id="cat">${cats.map(c=>`<option>${esc(c)}</option>`).join('')}</select>
+  <select id="rango"><option value="pocas">Solo productos con 1 a 3 unidades</option><option value="todos">Todos los productos de la categoría</option></select>
   <input id="quien" placeholder="¿Quién cuenta?">
   <button class="b" onclick="iniciar(this)">Empezar conteo</button></div>`;return}
  m.innerHTML=`<div class="c"><h3>${esc(a.cat)}</h3><small>${esc(a.quien)} · ${esc(a.inicio)} · Conteo ciego: no se muestra el stock del sistema</small>
@@ -101,11 +102,13 @@ function contar(){
 }
 async function iniciar(btn){
  const quien=$('#quien').value.trim();if(!quien)return alert('Escribe quién cuenta');
- const cat=$('#cat').value;
+ const cat=$('#cat').value,pocas=$('#rango').value==='pocas';
  if(CFG.url&&CFG.office){btn.disabled=true;btn.textContent='Consultando Bsale…';
   try{await sincronizar()}catch(e){alert('No se inició el conteo: '+e.message);render();return}
   if(D.act||tab!=='contar')return;}
- D.act={cat,quien,inicio:hoy(),rev:false,items:D.prod.filter(p=>p.cat===cat).map(p=>({sku:p.sku,nom:p.nom,sis:p.stock,aj:ajuste(p.sku),c:'',c2:'',causa:'',nota:''}))};
+ const sel=D.prod.filter(p=>p.cat===cat&&(!pocas||(p.stock>=1&&p.stock<=3)));
+ if(!sel.length){alert('No hay productos de esa categoría con ese filtro');render();return}
+ D.act={cat:pocas?cat+' (1 a 3 unidades)':cat,quien,inicio:hoy(),rev:false,items:sel.map(p=>({sku:p.sku,nom:p.nom,sis:p.stock,aj:ajuste(p.sku),c:'',c2:'',causa:'',nota:''}))};
  D.act.items.sort((x,y)=>(y.sis===1)-(x.sis===1)||x.sku.localeCompare(y.sku));
  save();render();
 }
