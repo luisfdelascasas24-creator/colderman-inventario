@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Colderman | Inventario</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<style>
+:root{--n:#f28c28;--a:#243b53;--g:#627d98;--l:#e4e9f0}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:#f4f6f9;color:#102a43;padding-bottom:80px}
+header{background:linear-gradient(135deg,#243b53,#3d5a78);color:#fff;padding:18px 16px;border-bottom:4px solid var(--n);font-weight:800;font-size:18px;letter-spacing:.3px}
+header small{display:block;font-weight:400;font-size:12px;color:#cbd8e6}
+nav{display:flex;position:fixed;bottom:0;left:0;right:0;background:#fff;box-shadow:0 -2px 12px #0000001a;z-index:2;padding-bottom:env(safe-area-inset-bottom)}
+nav button{flex:1;border:0;background:none;padding:16px 4px;font-size:13px;color:var(--g);border-top:3px solid transparent}
+nav button.on{border-color:var(--n);color:var(--a);font-weight:800}
+main{max-width:760px;margin:auto;padding:14px}
+.c{background:#fff;border-radius:16px;padding:16px;margin-bottom:12px;box-shadow:0 2px 10px #102a4312;border:1px solid var(--l)}
+input,select,button.b{font:inherit;font-size:16px;padding:13px;border-radius:12px;border:1px solid #cbd5e1;width:100%;margin:5px 0;background:#fff}
+input:focus,select:focus{outline:3px solid #f28c2855;border-color:var(--n)}
+button.b{background:var(--n);border:0;color:#fff;font-weight:700}button.s{background:var(--g)}button:disabled{opacity:.5}
+.mal{border-left:6px solid #d64545}.ok{border-left:6px solid #2f9e66}
+.tag{background:#fde8e8;color:#b91c1c;border-radius:99px;padding:2px 9px;font-size:11px;font-weight:800}
+.paso{display:flex;gap:8px;align-items:center}.paso button{width:56px;height:50px;border:0;border-radius:12px;background:var(--l);font-size:24px}.paso input{text-align:center;font-weight:800;font-size:20px}
+.barra{height:10px;background:var(--l);border-radius:9px;overflow:hidden;margin:10px 0}.barra i{display:block;height:100%;background:var(--n)}
+small{color:var(--g)}h3{margin:4px 0 8px}
+@media print{nav,header,button,input,select{display:none}}
+</style>
+</head>
+<body>
+<header>COLDERMAN<small>Control de inventario · versión de prueba</small></header>
+<nav></nav>
+<main></main>
+<script>
+const KEY='colderman_inv_v1';
+let D={prod:[],mov:[],hist:[],act:null,fecha:null};
+try{D=JSON.parse(localStorage.getItem(KEY))||D}catch(e){}
+const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(D))}catch(e){alert('No se pudo guardar. Descarga un respaldo.')}};
+let CFG={url:'',key:'',office:''};
+try{CFG=JSON.parse(localStorage.getItem(KEY+'_cfg'))||CFG}catch(e){}
+const saveCfg=()=>{try{localStorage.setItem(KEY+'_cfg',JSON.stringify(CFG))}catch(e){}};
+async function api(rec,params={}){
+ const r=await fetch(CFG.url.replace(/\/+$/,'')+'/'+rec+'?'+new URLSearchParams(params),{headers:{'x-app-key':CFG.key}});
+ if(!r.ok)throw new Error(r.status===401?'Clave de la app incorrecta':'Error '+r.status+' al consultar '+rec);
+ return r.json();
+}
+async function todo(rec,params={}){
+ const p={...params,limit:50},uno=await api(rec,{...p,offset:0}),out=[...uno.items],offs=[];
+ for(let o=50;o<uno.count;o+=50)offs.push(o);
+ for(let i=0;i<offs.length;i+=4)(await Promise.all(offs.slice(i,i+4).map(o=>api(rec,{...p,offset:o})))).forEach(x=>out.push(...x.items));
+ return out;
+}
+async function sincronizar(){
+ if(!CFG.office)throw new Error('Elige la bodega en Datos');
+ const [tipos,prods,vars,stocks]=await Promise.all([todo('product_types'),todo('products'),todo('variants',{state:0}),todo('stocks',{officeid:CFG.office})]);
+ const T=new Map(tipos.map(t=>[String(t.id),t.name])),P=new Map(prods.map(p=>[String(p.id),p])),S=new Map();
+ stocks.forEach(x=>S.set(String(x.variant.id),(S.get(String(x.variant.id))||0)+Number(x.quantity)));
+ const m={};
+ vars.forEach(v=>{const sku=String(v.code||'').trim();if(!sku)return;const p=P.get(String(v.product?.id))||{},st=S.get(String(v.id))||0;
+  if(m[sku])m[sku].stock+=st;else m[sku]={sku,nom:[p.name,v.description].filter(Boolean).join(' '),stock:st,cat:T.get(String(p.product_type?.id))||'Sin categoría'}});
+ if(!Object.keys(m).length)throw new Error('Bsale no devolvió productos');
+ D.prod=Object.values(m);D.fecha=hoy();save();
+}
+async function conectar(btn){
+ CFG.url=$('#url').value.trim();CFG.key=$('#key').value.trim();
+ if(!CFG.url.startsWith('https://')||!CFG.key)return alert('Completa la URL (https://) y la clave');
+ btn.disabled=true;
+ try{const o=await todo('offices');saveCfg();$('#bod').innerHTML='<option value="">Elige la bodega…</option>'+o.map(x=>`<option value="${esc(x.id)}" ${String(x.id)===CFG.office?'selected':''}>${esc(x.name)}</option>`).join('')}
+ catch(e){alert(e.message)}
+ btn.disabled=false;
+}
+async function actualizar(btn){
+ const t=btn.textContent;btn.disabled=true;btn.textContent='Consultando Bsale…';
+ try{await sincronizar();render();alert(D.prod.length+' productos actualizados desde Bsale')}catch(e){alert(e.message);btn.disabled=false;btn.textContent=t}
+}
+const $=s=>document.querySelector(s);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const hoy=()=>new Date().toLocaleString('es-CL');
+const TIPOS={dev:['Devolución recibida, sin nota de crédito',1],sinsalida:['Ingreso físico no registrado en Bsale',1],entrega:['Entregado sin guía/factura',-1],prestamo:['Préstamo o muestra',-1],garantia:['Enviado a garantía/proveedor',-1],facturado:['Facturado, aún sin retirar',1]};
+const CAUSAS=['Sin explicación (investigar)','Error de conteo anterior','Despacho equivocado (otro código)','Venta o salida sin registrar','Devolución sin registrar','Mal ubicado en bodega','Dañado / garantía','Otro'];
+const ajuste=sku=>D.mov.filter(m=>m.sku===sku&&!m.cerrado).reduce((a,m)=>a+TIPOS[m.tipo][1]*m.cant,0);
+let tab='contar',q='';
+const TABS={contar:'Contar',mov:'Movimientos',hist:'Historial',datos:'Datos'};
+function go(t){tab=t;q='';render()}
+function render(){
+ $('nav').innerHTML=Object.entries(TABS).map(([k,v])=>`<button class="${k===tab?'on':''}" onclick="go('${k}')">${v}</button>`).join('');
+ ({contar,mov,hist,datos})[tab]();
+}
+function contar(){
+ const m=$('main'),a=D.act;
+ if(!D.prod.length){m.innerHTML='<div class="c">Primero conecta Bsale en la pestaña <b>Datos</b>.</div>';return}
+ if(!a){
+  const cats=[...new Set(D.prod.map(p=>p.cat))].sort();
+  m.innerHTML=`<div class="c"><h3>Nuevo conteo</h3><small>Stock cargado: ${esc(D.fecha)}. Con Bsale conectado, se actualiza solo al empezar.</small>
+  <select id="cat">${cats.map(c=>`<option>${esc(c)}</option>`).join('')}</select>
+  <input id="quien" placeholder="¿Quién cuenta?">
+  <button class="b" onclick="iniciar(this)">Empezar conteo</button></div>`;return}
+ m.innerHTML=`<div class="c"><h3>${esc(a.cat)}</h3><small>${esc(a.quien)} · ${esc(a.inicio)} · Conteo ciego: no se muestra el stock del sistema</small>
+ <input placeholder="Buscar código o nombre" value="${esc(q)}" oninput="q=this.value;lista()"></div><div id="av"></div><div id="l"></div>
+ ${a.rev?'':'<button class="b" onclick="revisar()">Revisar diferencias</button><button class="b s" onclick="cancelar()">Cancelar conteo</button>'}`;
+ lista();
+}
+async function iniciar(btn){
+ const quien=$('#quien').value.trim();if(!quien)return alert('Escribe quién cuenta');
+ const cat=$('#cat').value;
+ if(CFG.url&&CFG.office){btn.disabled=true;btn.textContent='Consultando Bsale…';
+  try{await sincronizar()}catch(e){alert('No se inició el conteo: '+e.message);render();return}
+  if(D.act||tab!=='contar')return;}
+ D.act={cat,quien,inicio:hoy(),rev:false,items:D.prod.filter(p=>p.cat===cat).map(p=>({sku:p.sku,nom:p.nom,sis:p.stock,aj:ajuste(p.sku),c:'',c2:'',causa:'',nota:''}))};
+ D.act.items.sort((x,y)=>(y.sis===1)-(x.sis===1)||x.sku.localeCompare(y.sku));
+ save();render();
+}
+const final=i=>i.c2!==''?+i.c2:+i.c;
+const dif=i=>final(i)-(i.sis+i.aj);
+function avance(){
+ const a=D.act,h=a.items.filter(i=>i.c!=='').length;
+ $('#av').innerHTML=`<b>${h} de ${a.items.length}</b> contados<div class="barra"><i style="width:${h/a.items.length*100}%"></i></div>`;
+}
+function lista(){
+ const a=D.act,t=q.toLowerCase();
+ avance();
+ $('#l').innerHTML=a.items.map((i,n)=>{
+  if(!(i.sku+' '+i.nom).toLowerCase().includes(t))return'';
+  const mal=a.rev&&dif(i)!==0;
+  if(a.rev&&!mal)return'';
+  return `<div class="c ${mal?'mal':i.c!==''?'ok':''}"><b>${esc(i.sku)}</b> ${i.sis===1?'<span class="tag">ÚNICA UNIDAD</span>':''}<br><small>${esc(i.nom)}</small>
+  ${!a.rev?`<div class="paso"><button onclick="paso(${n},-1)">−</button><input type="number" min="0" inputmode="numeric" placeholder="Cantidad" value="${esc(i.c)}" oninput="D.act.items[${n}].c=this.value;save();avance()"><button onclick="paso(${n},1)">+</button></div>`:
+  `<p>Esperado <b>${i.sis+i.aj}</b> (Bsale ${i.sis}, movimientos ${i.aj}) · Contado <b>${final(i)}</b> · Diferencia <b>${dif(i)}</b></p>
+  <input type="number" min="0" placeholder="Reconteo (obligatorio)" value="${esc(i.c2)}" onchange="D.act.items[${n}].c2=this.value;save();lista()">
+  <select onchange="D.act.items[${n}].causa=this.value;save()"><option value="">Causa…</option>${CAUSAS.map(c=>`<option ${c===i.causa?'selected':''}>${c}</option>`).join('')}</select>
+  <input placeholder="Detalle (factura, cliente, ubicación)" value="${esc(i.nota)}" oninput="D.act.items[${n}].nota=this.value;save()">`}</div>`}).join('')
+  +(a.rev&&a.items.every(i=>dif(i)===0)?'<div class="c ok">Todo cuadra.</div>':'')
+  +(a.rev?'<button class="b" onclick="cerrar()">Cerrar y guardar inventario</button><button class="b s" onclick="D.act.rev=false;save();render()">Volver al conteo</button>':'');
+}
+function paso(n,d){const i=D.act.items[n];i.c=String(Math.max(0,(i.c===''?(d>0?0:1):+i.c)+d));save();lista()}
+function revisar(){
+ const falta=D.act.items.filter(i=>i.c==='').length;
+ if(falta)return alert(`Faltan ${falta} productos por contar. Si no hay ninguno, escribe 0.`);
+ D.act.rev=true;q='';save();render();scrollTo(0,0);
+}
+function cerrar(){
+ const p=D.act.items.filter(i=>(dif(i)!==0&&(i.c2===''||!i.causa))||(i.c2!==''&&+i.c2<0));
+ if(p.length)return alert('Falta reconteo o causa en: '+p.map(i=>i.sku).join(', '));
+ D.hist.unshift({...D.act,fin:hoy()});D.act=null;save();go('hist');
+}
+function cancelar(){if(confirm('¿Descartar este conteo?')){D.act=null;save();render()}}
+function mov(){
+ $('main').innerHTML=`<div class="c"><h3>Registrar algo que Bsale todavía no sabe</h3>
+ <input id="sku" list="skus" placeholder="Código"><datalist id="skus">${D.prod.map(p=>`<option value="${esc(p.sku)}">${esc(p.nom)}</option>`).join('')}</datalist>
+ <select id="tipo">${Object.entries(TIPOS).map(([k,v])=>`<option value="${k}">${v[0]} (${v[1]>0?'+':'−'})</option>`).join('')}</select>
+ <input id="cant" type="number" min="1" value="1"><input id="ref" placeholder="Cliente / N° factura / motivo"><input id="por" placeholder="Registrado por">
+ <button class="b" onclick="addMov()">Guardar movimiento</button></div>
+ <h3>Pendientes de regularizar</h3>${D.mov.map((m,n)=>m.cerrado?'':`<div class="c"><b>${esc(m.sku)}</b> × ${m.cant} · ${TIPOS[m.tipo][0]}<br><small>${esc(m.ref)} · ${esc(m.por)} · ${esc(m.fecha)}</small>
+ <button class="b s" onclick="regularizar(${n})">Ya está regularizado en Bsale</button></div>`).join('')||'<div class="c">Sin pendientes.</div>'}`;
+}
+function addMov(){
+ const sku=$('#sku').value.trim(),cant=+$('#cant').value,ref=$('#ref').value.trim(),por=$('#por').value.trim();
+ if(!D.prod.some(p=>p.sku===sku))return alert('Ese código no existe en el stock cargado');
+ if(!(cant>0)||!ref||!por)return alert('Completa cantidad, referencia y quién registra');
+ D.mov.unshift({sku,tipo:$('#tipo').value,cant,ref,por,fecha:hoy(),cerrado:null});save();render();
+}
+function regularizar(n){if(confirm('¿Confirmas que ya se ingresó en Bsale? Carga un stock nuevo antes del próximo conteo.')){D.mov[n].cerrado=hoy();save();render()}}
+function hist(){
+ const veces={};D.hist.forEach(h=>h.items.forEach(i=>{if(dif(i))veces[i.sku]=(veces[i.sku]||0)+1}));
+ const rep=Object.entries(veces).filter(x=>x[1]>1).sort((a,b)=>b[1]-a[1]);
+ $('main').innerHTML=(rep.length?`<div class="c mal"><b>Códigos que se repiten con diferencias</b><br>${rep.map(r=>`${esc(r[0])}: ${r[1]} veces`).join('<br>')}</div>`:'')+
+ (D.hist.map((h,n)=>{const d=h.items.filter(dif);return `<div class="c ${d.length?'mal':'ok'}"><b>${esc(h.cat)}</b> · ${esc(h.fin)}<br><small>${esc(h.quien)} · ${h.items.length} productos · ${d.length} con diferencia</small>
+ ${d.map(i=>`<br>${esc(i.sku)}: ${dif(i)} · ${esc(i.causa)} ${esc(i.nota)}`).join('')}<button class="b s" onclick="excel(${n})">Descargar Excel</button></div>`}).join('')||'<div class="c">Aún no hay inventarios cerrados.</div>');
+}
+function excel(n){
+ const h=D.hist[n],wb=XLSX.utils.book_new();
+ XLSX.utils.book_append_sheet(wb,XLSX.utils.json_to_sheet(h.items.map(i=>({Código:i.sku,Producto:i.nom,Bsale:i.sis,Movimientos:i.aj,Esperado:i.sis+i.aj,Contado:final(i),Diferencia:dif(i),Causa:i.causa,Detalle:i.nota}))),'Inventario');
+ XLSX.writeFile(wb,`Inventario ${h.cat.replace(/[^\p{L}\p{N} ]/gu,'')} ${h.fin.slice(0,10).replace(/\//g,'-')}.xlsx`);
+}
+function datos(){
+ $('main').innerHTML=`<div class="c"><h3>1. Conexión con Bsale</h3><input id="url" placeholder="URL del Worker" value="${esc(CFG.url)}"><input id="key" type="password" placeholder="Clave de la app" value="${esc(CFG.key)}">
+ <button class="b s" onclick="conectar(this)">Conectar</button><select id="bod" onchange="CFG.office=this.value;saveCfg()"><option value="${esc(CFG.office)}">${CFG.office?'Bodega guardada (ID '+esc(CFG.office)+')':'Primero toca Conectar'}</option></select>
+ <button class="b" onclick="actualizar(this)">Actualizar stock desde Bsale</button></div><div class="c"><h3>Alternativa: cargar Excel</h3><input type="file" accept=".xlsx,.xls,.csv" onchange="leer(this.files[0])"><div id="map"></div><small>${D.prod.length} productos cargados ${D.fecha?'el '+esc(D.fecha):''}</small></div>
+ <div class="c"><h3>2. Respaldo</h3><button class="b" onclick="respaldo()">Descargar respaldo</button><small>Restaurar respaldo:</small><input type="file" accept=".json" onchange="restaurar(this.files[0])"></div>`;
+}
+let filas=[];
+async function leer(f){
+ if(!f)return;
+ const wb=XLSX.read(await f.arrayBuffer()),r=XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]],{header:1,defval:''});
+ let h=r.findIndex(x=>x.some(c=>/sku|c[oó]digo/i.test(c)));if(h<0)h=0;
+ const cab=r[h].map(String);filas=r.slice(h+1);
+ const sel=(id,t,re,extra='')=>{const k=cab.findIndex(c=>re.test(c));return `<small>${t}</small><select id="${id}">${extra}<option value="">Elegir…</option>${cab.map((c,i)=>`<option value="${i}" ${i===k?'selected':''}>${esc(c)}</option>`).join('')}</select>`};
+ $('#map').innerHTML=sel('ms','Columna de código',/sku|c[oó]digo/i)+sel('mn','Columna de nombre',/^producto|nombre|descrip/i)+sel('mq','Columna de stock (de UNA sola bodega)',/stock|disponible|cantidad/i)+sel('mc','Columna de categoría',/tipo|categor|familia/i)+'<button class="b" onclick="importar()">Importar</button>';
+}
+function importar(){
+ const [s,n,c,k]=['ms','mn','mq','mc'].map(i=>$('#'+i).value);
+ if([s,n,c,k].includes(''))return alert('Elige las cuatro columnas');
+ if(D.act)return alert('Termina o cancela el conteo abierto antes de cargar otro stock');
+ const m={};let malas=0;
+ for(const f of filas){const sku=String(f[s]).trim();if(!sku)continue;const v=Number(f[c]);if(f[c]===''||!Number.isFinite(v)){malas++;continue}
+  if(m[sku])m[sku].stock+=v;else m[sku]={sku,nom:String(f[n]),stock:v,cat:String(f[k]).trim()||'Sin categoría'}}
+ D.prod=Object.values(m);D.fecha=hoy();save();render();
+ alert(`${D.prod.length} productos importados.`+(malas?` ${malas} filas omitidas por stock vacío o no numérico: revísalas.`:''));
+}
+function respaldo(){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(D)],{type:'application/json'}));a.download='respaldo inventario.json';a.click()}
+async function restaurar(f){try{const x=JSON.parse(await f.text());if(!Array.isArray(x.prod)||!Array.isArray(x.hist)||!Array.isArray(x.mov))throw 0;if(confirm('Se reemplazarán los datos actuales. ¿Continuar?')){D=x;save();render()}}catch(e){alert('Archivo no válido')}}
+render();
+</script>
+</body>
+</html>
