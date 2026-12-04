@@ -27,7 +27,7 @@ small{color:var(--g)}h3{margin:4px 0 8px}
 </style>
 </head>
 <body>
-<header>COLDERMAN<small>Control de inventario · versión de prueba</small></header>
+<header>COLDERMAN<small>Control de inventario · versión 5 · guarda con diferencias</small></header>
 <nav></nav>
 <main></main>
 <script>
@@ -99,7 +99,7 @@ function contar(){
   <select id="rango"><option value="pocas">Solo productos con 1 a 3 unidades</option><option value="todos">Todos los productos de la bodega</option></select>
   <input id="quien" placeholder="¿Quién cuenta?">
   <button class="b" onclick="iniciar(this)">Empezar conteo</button></div>`;return}
- m.innerHTML=`<div class="c"><h3>${esc(a.cat)}</h3><small>${esc(a.quien)} · ${esc(a.inicio)} · Conteo ciego: no se muestra el stock del sistema</small>
+ m.innerHTML=`<div class="c"><h3>${esc(a.cat)}</h3><small>${esc(a.quien)} · ${esc(a.inicio)}</small>
  <input placeholder="Buscar código o nombre" value="${esc(q)}" oninput="q=this.value;lista()"></div><div id="av"></div><div id="l"></div>
  ${a.rev?'':'<button class="b" onclick="revisar()">Revisar diferencias</button><button class="b s" onclick="cancelar()">Cancelar conteo</button>'}`;
  lista();
@@ -129,11 +129,11 @@ function lista(){
   if(!(i.sku+' '+i.nom).toLowerCase().includes(t))return'';
   const mal=a.rev&&dif(i)!==0;
   if(a.rev&&!mal)return'';
-  return `<div class="c ${mal?'mal':i.c!==''?'ok':''}"><b>${esc(i.sku)}</b> ${i.sis===1?'<span class="tag">ÚNICA UNIDAD</span>':''}<br><small>${esc(i.nom)}</small>
+  return `<div class="c ${mal?'mal':i.c!==''?'ok':''}"><b>${esc(i.sku)}</b> ${i.sis===1?'<span class="tag">ÚNICA UNIDAD</span>':''}<br><small>${esc(i.nom)}</small><div style="margin:6px 0;font-size:16px">Bsale: <b>${i.sis}</b>${i.aj?` · Esperado con movimientos: <b>${i.sis+i.aj}</b>`:''}</div>
   ${!a.rev?`<div class="paso"><button onclick="paso(${n},-1)">−</button><input type="number" min="0" inputmode="numeric" placeholder="Cantidad" value="${esc(i.c)}" oninput="D.act.items[${n}].c=this.value;save();avance()"><button onclick="paso(${n},1)">+</button></div>`:
   `<p>Esperado <b>${i.sis+i.aj}</b> (Bsale ${i.sis}, movimientos ${i.aj}) · Contado <b>${final(i)}</b> · Diferencia <b>${dif(i)}</b></p>
-  <input type="number" min="0" placeholder="Reconteo (obligatorio)" value="${esc(i.c2)}" onchange="D.act.items[${n}].c2=this.value;save();lista()">
-  <select onchange="D.act.items[${n}].causa=this.value;save()"><option value="">Causa…</option>${CAUSAS.map(c=>`<option ${c===i.causa?'selected':''}>${c}</option>`).join('')}</select>
+  <input type="number" min="0" placeholder="Reconteo (opcional)" value="${esc(i.c2)}" onchange="D.act.items[${n}].c2=this.value;save();lista()">
+  <select onchange="D.act.items[${n}].causa=this.value;save()"><option value="">Pendiente de investigar</option>${CAUSAS.map(c=>`<option ${c===i.causa?'selected':''}>${c}</option>`).join('')}</select>
   <input placeholder="Detalle (factura, cliente, ubicación)" value="${esc(i.nota)}" oninput="D.act.items[${n}].nota=this.value;save()">`}</div>`}).join('')
   +(a.rev&&a.items.every(i=>dif(i)===0)?'<div class="c ok">Todo cuadra.</div>':'')
   +(a.rev?'<button class="b" onclick="cerrar()">Cerrar y guardar inventario</button><button class="b s" onclick="D.act.rev=false;save();render()">Volver al conteo</button>':'');
@@ -145,10 +145,13 @@ function revisar(){
  D.act.rev=true;q='';save();render();scrollTo(0,0);
 }
 function cerrar(){
- const p=D.act.items.filter(i=>(dif(i)!==0&&(i.c2===''||!i.causa))||(i.c2!==''&&+i.c2<0));
- if(p.length)return alert('Falta reconteo o causa en: '+p.map(i=>i.sku).join(', '));
+ if(D.act.items.some(i=>i.c2!==''&&+i.c2<0))return alert('Hay un reconteo negativo');
+ const n=D.act.items.filter(dif).length;
+ if(n&&!confirm(`Se guardará con ${n} diferencias para investigar después. ¿Guardar?`))return;
  D.hist.unshift({...D.act,fin:hoy()});D.act=null;save();go('hist');
 }
+const PEND='Pendiente de investigar';
+function investigar(h,k,campo,v){D.hist[h].items[k][campo]=v;save()}
 function cancelar(){if(confirm('¿Descartar este conteo?')){D.act=null;save();render()}}
 function mov(){
  $('main').innerHTML=`<div class="c"><h3>Registrar algo que Bsale todavía no sabe</h3>
@@ -166,16 +169,19 @@ function addMov(){
  D.mov.unshift({sku,tipo:$('#tipo').value,cant,ref,por,fecha:hoy(),cerrado:null});save();render();
 }
 function regularizar(n){if(confirm('¿Confirmas que ya se ingresó en Bsale? Carga un stock nuevo antes del próximo conteo.')){D.mov[n].cerrado=hoy();save();render()}}
+const abiertos=new Set();
 function hist(){
  const veces={};D.hist.forEach(h=>h.items.forEach(i=>{if(dif(i))veces[i.sku]=(veces[i.sku]||0)+1}));
  const rep=Object.entries(veces).filter(x=>x[1]>1).sort((a,b)=>b[1]-a[1]);
  $('main').innerHTML=(rep.length?`<div class="c mal"><b>Códigos que se repiten con diferencias</b><br>${rep.map(r=>`${esc(r[0])}: ${r[1]} veces`).join('<br>')}</div>`:'')+
  (D.hist.map((h,n)=>{const d=h.items.filter(dif);return `<div class="c ${d.length?'mal':'ok'}"><b>${esc(h.cat)}</b> · ${esc(h.fin)}<br><small>${esc(h.quien)} · ${h.items.length} productos · ${d.length} con diferencia</small>
- ${d.map(i=>`<br>${esc(i.sku)}: ${dif(i)} · ${esc(i.causa)} ${esc(i.nota)}`).join('')}<button class="b s" onclick="excel(${n})">Descargar Excel</button></div>`}).join('')||'<div class="c">Aún no hay inventarios cerrados.</div>');
+ ${d.length?`<details ontoggle="this.open?abiertos.add(${n}):abiertos.delete(${n})" ${abiertos.has(n)?'open':''}><summary><b>Investigar diferencias</b> (${d.filter(i=>!i.causa).length} pendientes)</summary>${h.items.map((i,k)=>dif(i)?`<p><b>${esc(i.sku)}</b> · esperado ${i.sis+i.aj}, contado ${final(i)} (${dif(i)>0?'sobra':'falta'} ${Math.abs(dif(i))})<br><small>${esc(i.nom)}</small></p>
+ <select onchange="investigar(${n},${k},'causa',this.value);render()"><option value="">${PEND}</option>${CAUSAS.map(c=>`<option ${c===i.causa?'selected':''}>${c}</option>`).join('')}</select>
+ <input placeholder="Detalle de la investigación" value="${esc(i.nota)}" oninput="investigar(${n},${k},'nota',this.value)">`:'').join('')}</details>`:''}<button class="b s" onclick="excel(${n})">Descargar Excel</button></div>`}).join('')||'<div class="c">Aún no hay inventarios cerrados.</div>');
 }
 function excel(n){
  const h=D.hist[n],wb=XLSX.utils.book_new();
- XLSX.utils.book_append_sheet(wb,XLSX.utils.json_to_sheet(h.items.map(i=>({Código:i.sku,Producto:i.nom,Bsale:i.sis,Movimientos:i.aj,Esperado:i.sis+i.aj,Contado:final(i),Diferencia:dif(i),Causa:i.causa,Detalle:i.nota}))),'Inventario');
+ XLSX.utils.book_append_sheet(wb,XLSX.utils.json_to_sheet(h.items.map(i=>({Código:i.sku,Producto:i.nom,Bsale:i.sis,Movimientos:i.aj,Esperado:i.sis+i.aj,Contado:final(i),Diferencia:dif(i),Causa:i.causa||(dif(i)?PEND:''),Detalle:i.nota}))),'Inventario');
  XLSX.writeFile(wb,`Inventario ${h.cat.replace(/[^\p{L}\p{N} ]/gu,'')} ${h.fin.slice(0,10).replace(/\//g,'-')}.xlsx`);
 }
 function datos(){
