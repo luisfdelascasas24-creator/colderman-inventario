@@ -5,6 +5,9 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Colderman | Inventario</title>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
 <style>
 :root{--n:#f28c28;--a:#243b53;--g:#627d98;--l:#e4e9f0}
 *{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:#f4f6f9;color:#102a43;padding-bottom:80px}
@@ -27,17 +30,117 @@ small{color:var(--g)}h3{margin:4px 0 8px}
 </style>
 </head>
 <body>
-<header>COLDERMAN<small>Control de inventario · versión 5 · guarda con diferencias</small></header>
+<header>COLDERMAN<small>Control de inventario · versión 6 · historial en la nube</small></header>
 <nav></nav>
 <main></main>
 <script>
 const KEY='colderman_inv_v1';
-let D={prod:[],mov:[],hist:[],act:null,fecha:null};
-try{D=JSON.parse(localStorage.getItem(KEY))||D}catch(e){}
+const firebaseConfig={
+  apiKey:"AIzaSyAaXhbTngCzxcXdo3i-mfwy_kG2ehNS4sc",
+  authDomain:"despachos-colderman.firebaseapp.com",
+  databaseURL:"https://despachos-colderman-default-rtdb.firebaseio.com",
+  projectId:"despachos-colderman",
+  storageBucket:"despachos-colderman.firebasestorage.app",
+  messagingSenderId:"665527276782",
+  appId:"1:665527276782:web:60503cd5580d8a78078fff"
+};
+let D={prod:[],mov:[],hist:[],pend:[],mapa:{},act:null,fecha:null,quien:''};
+try{D={...D,...JSON.parse(localStorage.getItem(KEY))}}catch(e){}
 const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(D))}catch(e){alert('No se pudo guardar. Descarga un respaldo.')}};
 let CFG={url:'',key:'',office:''};
-try{CFG=JSON.parse(localStorage.getItem(KEY+'_cfg'))||CFG}catch(e){}
-const saveCfg=()=>{try{localStorage.setItem(KEY+'_cfg',JSON.stringify(CFG))}catch(e){}};
+try{CFG={...CFG,...JSON.parse(localStorage.getItem(KEY+'_cfg'))}}catch(e){}
+let user=null,estado='cargando',errNube='',H={},M={},okH=false,okM=false,online=false,auth=null,db=null,cfgVisto=false,mapaVisto=false;
+let tab='contar',q='';
+const $=s=>document.querySelector(s);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const hoy=()=>new Date().toLocaleString('es-CL');
+const clean=o=>JSON.parse(JSON.stringify(o));
+const hash=s=>{let h=5381;for(let i=0;i<s.length;i++)h=((h<<5)+h+s.charCodeAt(i))|0;return (h>>>0).toString(36)};
+const hid=h=>'m'+hash([h.cat,h.fin,h.quien,(h.items||[]).length].join('|'));
+const mid=m=>'m'+hash([m.sku,m.tipo,m.cant,m.ref,m.por,m.fecha].join('|'));
+function tsDe(s){const m=/(\d+)-(\d+)-(\d+),?\s+(\d+):(\d+):(\d+)\s*([ap])?/i.exec(s||'');if(!m)return Date.now();let h=+m[4];if(m[7]){const p=m[7].toLowerCase()==='p';if(p&&h<12)h+=12;if(!p&&h===12)h=0}return new Date(+m[3],+m[2]-1,+m[1],h,+m[5],+m[6]).getTime()}
+const itemsDe=h=>Array.isArray(h.items)?h.items:Object.values(h.items||{});
+
+/* ---------- Firebase ---------- */
+try{firebase.initializeApp(firebaseConfig);auth=firebase.auth();db=firebase.database()}
+catch(e){estado='error';errNube='No se pudo cargar Firebase. Revisa tu conexión a internet y recarga la página.'}
+
+function falloNube(e){
+ errNube=(e&&(e.code==='PERMISSION_DENIED'||/permission_denied/i.test(e.message||'')))
+  ?'Firebase no dejó leer o guardar: falta agregar las reglas de "inventario" en Firebase.'
+  :'Error con la nube: '+((e&&e.message)||e);
+ render();
+}
+const nubeOk=()=>okH&&okM;
+function refrescar(){
+ const a=document.activeElement;
+ if(a&&a.closest&&a.closest('main')&&/INPUT|SELECT|TEXTAREA/.test(a.tagName))return;
+ if(tab==='contar'&&D.act)return;
+ if(tab==='mov'){listaMov();return}
+ render();
+}
+function guardarCfgLocal(){try{localStorage.setItem(KEY+'_cfg',JSON.stringify(CFG))}catch(e){}}
+function saveCfg(){
+ guardarCfgLocal();
+ if(db&&user&&CFG.url&&CFG.key)db.ref('inventario/config').set({url:CFG.url,key:CFG.key,office:CFG.office||''}).catch(falloNube);
+}
+function guardarMapa(){
+ if(db&&user)db.ref('inventario/mapa').set(Object.entries(D.mapa).map(([c,b])=>({c,b}))).catch(falloNube);
+}
+function iniciarNube(){
+ db.ref('.info/connected').on('value',s=>{online=!!s.val();if(online)syncPend()});
+ db.ref('inventario/historial').on('value',s=>{H=s.val()||{};okH=true;errNube='';refrescar()},falloNube);
+ db.ref('inventario/mov').on('value',s=>{M=s.val()||{};okM=true;refrescar()},falloNube);
+ db.ref('inventario/config').on('value',s=>{
+  const v=s.val();
+  if(v){CFG={...CFG,url:v.url||'',key:v.key||'',office:v.office||''};guardarCfgLocal();refrescar()}
+  else if(!cfgVisto&&CFG.url&&CFG.key)saveCfg();
+  cfgVisto=true;
+ },falloNube);
+ db.ref('inventario/mapa').on('value',s=>{
+  const v=s.val();
+  if(v){D.mapa={};Object.values(v).forEach(x=>{D.mapa[x.c]=x.b});save();refrescar()}
+  else if(!mapaVisto&&Object.keys(D.mapa).length)guardarMapa();
+  mapaVisto=true;
+ },falloNube);
+}
+function syncPend(){
+ if(!db||!user)return;
+ D.pend.slice().forEach(h=>{
+  const r=db.ref('inventario/historial/'+h.id);
+  const fin=()=>{D.pend=D.pend.filter(x=>x.id!==h.id);save();refrescar()};
+  r.once('value').then(s=>s.exists()?fin():r.set(clean(h)).then(fin)).catch(falloNube);
+ });
+}
+const HIST=()=>{
+ const L=Object.entries(H).map(([id,h])=>({...h,id,items:itemsDe(h)}));
+ D.pend.forEach(p=>{if(!H[p.id])L.push(p)});
+ return L.sort((a,b)=>(b.ts||0)-(a.ts||0));
+};
+const MOV=()=>Object.entries(M).map(([id,m])=>({...m,id})).sort((a,b)=>(b.ts||0)-(a.ts||0));
+
+/* ---------- Acceso ---------- */
+function login(){
+ $('main').innerHTML=`<div class="c"><h3>Entrar</h3><small>Usa el mismo correo y contraseña de Despachos Colderman.</small>
+ <input id="em" type="email" autocomplete="username" placeholder="Correo" value="${esc(localStorage.getItem(KEY+'_em')||'')}">
+ <input id="pw" type="password" autocomplete="current-password" placeholder="Contraseña" onkeydown="if(event.key==='Enter')entrar()">
+ <button class="b" id="lbtn" onclick="entrar()">Entrar</button><div id="lerr" style="color:#b91c1c;margin-top:6px"></div></div>`;
+}
+function entrar(){
+ const em=$('#em').value.trim(),pw=$('#pw').value;
+ if(!em||!pw){$('#lerr').textContent='Escribe tu correo y contraseña';return}
+ $('#lbtn').disabled=true;$('#lerr').textContent='';
+ auth.signInWithEmailAndPassword(em,pw).then(()=>{try{localStorage.setItem(KEY+'_em',em)}catch(e){}}).catch(e=>{
+  const c=e&&e.code;
+  $('#lerr').textContent=['auth/invalid-credential','auth/wrong-password','auth/user-not-found','auth/invalid-email'].includes(c)?'Correo o contraseña incorrectos'
+   :c==='auth/too-many-requests'?'Demasiados intentos. Espera unos minutos e intenta de nuevo'
+   :c==='auth/network-request-failed'?'Sin conexión a internet':(e&&e.message)||'No se pudo entrar';
+  const b=$('#lbtn');if(b)b.disabled=false;
+ });
+}
+function salir(){if(confirm('¿Cerrar sesión?'))auth.signOut().then(()=>location.reload())}
+
+/* ---------- Bsale ---------- */
 async function api(rec,params={}){
  const r=await fetch(CFG.url.replace(/\/+$/,'')+'/'+rec+'?'+new URLSearchParams(params),{headers:{'x-app-key':CFG.key}});
  if(!r.ok)throw new Error(r.status===401?'Clave de la app incorrecta':'Error '+r.status+' al consultar '+rec);
@@ -72,32 +175,53 @@ async function actualizar(btn){
  const t=btn.textContent;btn.disabled=true;btn.textContent='Consultando Bsale…';
  try{await sincronizar();render();alert(D.prod.length+' productos actualizados desde Bsale')}catch(e){alert(e.message);btn.disabled=false;btn.textContent=t}
 }
-const $=s=>document.querySelector(s);
-const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const hoy=()=>new Date().toLocaleString('es-CL');
+
+/* ---------- Reglas del inventario ---------- */
 const TIPOS={dev:['Devolución recibida, sin nota de crédito',1],sinsalida:['Ingreso físico no registrado en Bsale',1],entrega:['Entregado sin guía/factura',-1],prestamo:['Préstamo o muestra',-1],garantia:['Enviado a garantía/proveedor',-1],facturado:['Facturado, aún sin retirar',1]};
 const CAUSAS=['Sin explicación (investigar)','Error de conteo anterior','Despacho equivocado (otro código)','Venta o salida sin registrar','Devolución sin registrar','Mal ubicado en bodega','Dañado / garantía','Otro'];
 const BODEGAS=['Compresores','Evaporadores','Herramientas','Condensadores','Equipos eléctricos','Sin asignar'];
 const DEF={'COMPRESOR':'Compresores','COMPRESORES':'Compresores','EVAPORADOR':'Evaporadores','EVAPORADORES':'Evaporadores','HERRAMIENTAS':'Herramientas','CONDENSADOR':'Condensadores','CONDENSADORES':'Condensadores','EQUIPO ELECTRICO':'Equipos eléctricos'};
 const bodegaDe=c=>(D.mapa||{})[c]||DEF[c.trim().toUpperCase()]||'Sin asignar';
-function asignar(n,b){const c=[...new Set(D.prod.map(p=>p.cat))].sort()[n];D.mapa={...D.mapa,[c]:b};save()}
-const ajuste=sku=>D.mov.filter(m=>m.sku===sku&&!m.cerrado).reduce((a,m)=>a+TIPOS[m.tipo][1]*m.cant,0);
-let tab='contar',q='';
+function asignar(n,b){const c=[...new Set(D.prod.map(p=>p.cat))].sort()[n];D.mapa={...D.mapa,[c]:b};save();guardarMapa()}
+const ajuste=sku=>MOV().filter(m=>m.sku===sku&&!m.cerrado).reduce((a,m)=>a+TIPOS[m.tipo][1]*m.cant,0);
+const final=i=>(i.c2!==''&&i.c2!=null)?+i.c2:+i.c;
+const dif=i=>final(i)-(i.sis+(i.aj||0));
+const PEND='Pendiente de investigar';
+
+/* ---------- Pantallas ---------- */
 const TABS={contar:'Contar',mov:'Movimientos',hist:'Historial',datos:'Datos'};
 function go(t){tab=t;q='';render()}
 function render(){
- $('nav').innerHTML=Object.entries(TABS).map(([k,v])=>`<button class="${k===tab?'on':''}" onclick="go('${k}')">${v}</button>`).join('');
+ const nav=$('nav');
+ if(estado==='error'){nav.style.display='none';$('main').innerHTML=`<div class="c mal">${esc(errNube)}</div>`;return}
+ if(estado==='cargando'){nav.style.display='none';$('main').innerHTML='<div class="c">Conectando…</div>';return}
+ if(!user){nav.style.display='none';login();return}
+ nav.style.display='flex';
+ nav.innerHTML=Object.entries(TABS).map(([k,v])=>`<button class="${k===tab?'on':''}" onclick="go('${k}')">${v}</button>`).join('');
  ({contar,mov,hist,datos})[tab]();
+ if(errNube)$('main').insertAdjacentHTML('afterbegin',`<div class="c mal"><b>Problema con la nube</b><br>${esc(errNube)}</div>`);
+}
+const avisoLocal=()=>(D.hist.length+D.mov.length)?`<div class="c mal"><b>Hay ${D.hist.length} inventarios y ${D.mov.length} movimientos guardados solo en este equipo.</b><br><small>Súbelos a la nube para verlos desde cualquier equipo.</small><button class="b" onclick="subirLocal(this)">Subir a la nube</button></div>`:'';
+async function subirLocal(btn){
+ if(!nubeOk())return alert(errNube||'Conectando con la nube. Espera unos segundos e intenta de nuevo.');
+ btn.disabled=true;
+ const ups={};let nh=0,nm=0;
+ D.hist.forEach(h=>{const id=h.id||hid(h);if(!H[id]){ups['historial/'+id]=clean({...h,id,ts:h.ts||tsDe(h.fin)});nh++}});
+ D.mov.forEach(m=>{const id=m.id||mid(m);if(!M[id]){ups['mov/'+id]=clean({...m,id,ts:m.ts||tsDe(m.fecha),cerrado:m.cerrado||''});nm++}});
+ try{
+  if(Object.keys(ups).length)await db.ref('inventario').update(ups);
+  D.hist=[];D.mov=[];save();render();
+  alert(`Listo: se subieron ${nh} inventarios y ${nm} movimientos a la nube.`);
+ }catch(e){btn.disabled=false;falloNube(e)}
 }
 function contar(){
  const m=$('main'),a=D.act;
  if(!D.prod.length){m.innerHTML='<div class="c">Primero conecta Bsale en la pestaña <b>Datos</b>.</div>';return}
  if(!a){
-  
   m.innerHTML=`<div class="c"><h3>Nuevo conteo</h3><small>Stock cargado: ${esc(D.fecha)}. Con Bsale conectado, se actualiza solo al empezar.</small>
   <select id="cat">${BODEGAS.map(b=>`<option value="${b}">Bodega: ${b}</option>`).join('')}</select>
   <select id="rango"><option value="pocas">Solo productos con 1 a 3 unidades</option><option value="todos">Todos los productos de la bodega</option></select>
-  <input id="quien" placeholder="¿Quién cuenta?">
+  <input id="quien" placeholder="¿Quién cuenta?" value="${esc(D.quien)}">
   <button class="b" onclick="iniciar(this)">Empezar conteo</button></div>`;return}
  m.innerHTML=`<div class="c"><h3>${esc(a.cat)}</h3><small>${esc(a.quien)} · ${esc(a.inicio)}</small>
  <input placeholder="Buscar código o nombre" value="${esc(q)}" oninput="q=this.value;lista()"></div><div id="av"></div><div id="l"></div>
@@ -106,6 +230,8 @@ function contar(){
 }
 async function iniciar(btn){
  const quien=$('#quien').value.trim();if(!quien)return alert('Escribe quién cuenta');
+ if(!nubeOk())return alert(errNube||'Conectando con la nube. Espera unos segundos e intenta de nuevo.');
+ D.quien=quien;
  const cat=$('#cat').value,pocas=$('#rango').value==='pocas';
  if(CFG.url&&CFG.office){btn.disabled=true;btn.textContent='Consultando Bsale…';
   try{await sincronizar()}catch(e){alert('No se inició el conteo: '+e.message);render();return}
@@ -116,8 +242,6 @@ async function iniciar(btn){
  D.act.items.sort((x,y)=>(y.sis===1)-(x.sis===1)||x.sku.localeCompare(y.sku));
  save();render();
 }
-const final=i=>i.c2!==''?+i.c2:+i.c;
-const dif=i=>final(i)-(i.sis+i.aj);
 function avance(){
  const a=D.act,h=a.items.filter(i=>i.c!=='').length;
  $('#av').innerHTML=`<b>${h} de ${a.items.length}</b> contados<div class="barra"><i style="width:${h/a.items.length*100}%"></i></div>`;
@@ -148,48 +272,64 @@ function cerrar(){
  if(D.act.items.some(i=>i.c2!==''&&+i.c2<0))return alert('Hay un reconteo negativo');
  const n=D.act.items.filter(dif).length;
  if(n&&!confirm(`Se guardará con ${n} diferencias para investigar después. ¿Guardar?`))return;
- D.hist.unshift({...D.act,fin:hoy()});D.act=null;save();go('hist');
+ const id=db.ref('inventario/historial').push().key;
+ D.pend.push({...D.act,id,fin:hoy(),ts:Date.now()});
+ D.act=null;save();syncPend();go('hist');
 }
-const PEND='Pendiente de investigar';
-function investigar(h,k,campo,v){D.hist[h].items[k][campo]=v;save()}
+function investigar(id,k,campo,v){
+ const p=D.pend.find(x=>x.id===id);
+ if(p){p.items[k][campo]=v;save();return}
+ db.ref(`inventario/historial/${id}/items/${k}/${campo}`).set(v).catch(falloNube);
+}
 function cancelar(){if(confirm('¿Descartar este conteo?')){D.act=null;save();render()}}
 function mov(){
  $('main').innerHTML=`<div class="c"><h3>Registrar algo que Bsale todavía no sabe</h3>
  <input id="sku" list="skus" placeholder="Código"><datalist id="skus">${D.prod.map(p=>`<option value="${esc(p.sku)}">${esc(p.nom)}</option>`).join('')}</datalist>
  <select id="tipo">${Object.entries(TIPOS).map(([k,v])=>`<option value="${k}">${v[0]} (${v[1]>0?'+':'−'})</option>`).join('')}</select>
- <input id="cant" type="number" min="1" value="1"><input id="ref" placeholder="Cliente / N° factura / motivo"><input id="por" placeholder="Registrado por">
+ <input id="cant" type="number" min="1" value="1"><input id="ref" placeholder="Cliente / N° factura / motivo"><input id="por" placeholder="Registrado por" value="${esc(D.quien)}">
  <button class="b" onclick="addMov()">Guardar movimiento</button></div>
- <h3>Pendientes de regularizar</h3>${D.mov.map((m,n)=>m.cerrado?'':`<div class="c"><b>${esc(m.sku)}</b> × ${m.cant} · ${TIPOS[m.tipo][0]}<br><small>${esc(m.ref)} · ${esc(m.por)} · ${esc(m.fecha)}</small>
- <button class="b s" onclick="regularizar(${n})">Ya está regularizado en Bsale</button></div>`).join('')||'<div class="c">Sin pendientes.</div>'}`;
+ <h3>Pendientes de regularizar</h3><div id="pend"></div>`;
+ listaMov();
+}
+function listaMov(){
+ const el=$('#pend');if(!el)return;
+ if(!okM){el.innerHTML='<div class="c">Cargando…</div>';return}
+ el.innerHTML=MOV().map(m=>m.cerrado?'':`<div class="c"><b>${esc(m.sku)}</b> × ${m.cant} · ${TIPOS[m.tipo][0]}<br><small>${esc(m.ref)} · ${esc(m.por)} · ${esc(m.fecha)}</small>
+ <button class="b s" onclick="regularizar('${m.id}')">Ya está regularizado en Bsale</button></div>`).join('')||'<div class="c">Sin pendientes.</div>';
 }
 function addMov(){
  const sku=$('#sku').value.trim(),cant=+$('#cant').value,ref=$('#ref').value.trim(),por=$('#por').value.trim();
  if(!D.prod.some(p=>p.sku===sku))return alert('Ese código no existe en el stock cargado');
  if(!(cant>0)||!ref||!por)return alert('Completa cantidad, referencia y quién registra');
- D.mov.unshift({sku,tipo:$('#tipo').value,cant,ref,por,fecha:hoy(),cerrado:null});save();render();
+ const r=db.ref('inventario/mov').push();
+ r.set({id:r.key,sku,tipo:$('#tipo').value,cant,ref,por,fecha:hoy(),ts:Date.now(),cerrado:''}).catch(falloNube);
+ D.quien=por;save();
+ $('#ref').value='';$('#cant').value=1;$('#sku').value='';
 }
-function regularizar(n){if(confirm('¿Confirmas que ya se ingresó en Bsale? Carga un stock nuevo antes del próximo conteo.')){D.mov[n].cerrado=hoy();save();render()}}
+function regularizar(id){if(confirm('¿Confirmas que ya se ingresó en Bsale? Carga un stock nuevo antes del próximo conteo.'))db.ref('inventario/mov/'+id+'/cerrado').set(hoy()).catch(falloNube)}
 const abiertos=new Set();
 function hist(){
- const veces={};D.hist.forEach(h=>h.items.forEach(i=>{if(dif(i))veces[i.sku]=(veces[i.sku]||0)+1}));
+ if(!okH&&!D.pend.length&&!errNube){$('main').innerHTML=avisoLocal()+'<div class="c">Cargando historial…</div>';return}
+ const L=HIST(),veces={};L.forEach(h=>h.items.forEach(i=>{if(dif(i))veces[i.sku]=(veces[i.sku]||0)+1}));
  const rep=Object.entries(veces).filter(x=>x[1]>1).sort((a,b)=>b[1]-a[1]);
- $('main').innerHTML=(rep.length?`<div class="c mal"><b>Códigos que se repiten con diferencias</b><br>${rep.map(r=>`${esc(r[0])}: ${r[1]} veces`).join('<br>')}</div>`:'')+
- (D.hist.map((h,n)=>{const d=h.items.filter(dif);return `<div class="c ${d.length?'mal':'ok'}"><b>${esc(h.cat)}</b> · ${esc(h.fin)}<br><small>${esc(h.quien)} · ${h.items.length} productos · ${d.length} con diferencia</small>
- ${d.length?`<details ontoggle="this.open?abiertos.add(${n}):abiertos.delete(${n})" ${abiertos.has(n)?'open':''}><summary><b>Investigar diferencias</b> (${d.filter(i=>!i.causa).length} pendientes)</summary>${h.items.map((i,k)=>dif(i)?`<p><b>${esc(i.sku)}</b> · esperado ${i.sis+i.aj}, contado ${final(i)} (${dif(i)>0?'sobra':'falta'} ${Math.abs(dif(i))})<br><small>${esc(i.nom)}</small></p>
- <select onchange="investigar(${n},${k},'causa',this.value);render()"><option value="">${PEND}</option>${CAUSAS.map(c=>`<option ${c===i.causa?'selected':''}>${c}</option>`).join('')}</select>
- <input placeholder="Detalle de la investigación" value="${esc(i.nota)}" oninput="investigar(${n},${k},'nota',this.value)">`:'').join('')}</details>`:''}<button class="b s" onclick="excel(${n})">Descargar Excel</button></div>`}).join('')||'<div class="c">Aún no hay inventarios cerrados.</div>');
+ $('main').innerHTML=avisoLocal()+(rep.length?`<div class="c mal"><b>Códigos que se repiten con diferencias</b><br>${rep.map(r=>`${esc(r[0])}: ${r[1]} veces`).join('<br>')}</div>`:'')+
+ (L.map(h=>{const d=h.items.filter(dif),sin=D.pend.some(x=>x.id===h.id);return `<div class="c ${d.length?'mal':'ok'}"><b>${esc(h.cat)}</b> · ${esc(h.fin)} ${sin?'<span class="tag">SIN SUBIR A LA NUBE</span>':''}<br><small>${esc(h.quien)} · ${h.items.length} productos · ${d.length} con diferencia</small>
+ ${d.length?`<details ontoggle="this.open?abiertos.add('${h.id}'):abiertos.delete('${h.id}')" ${abiertos.has(h.id)?'open':''}><summary><b>Investigar diferencias</b> (${d.filter(i=>!i.causa).length} pendientes)</summary>${h.items.map((i,k)=>dif(i)?`<p><b>${esc(i.sku)}</b> · esperado ${i.sis+i.aj}, contado ${final(i)} (${dif(i)>0?'sobra':'falta'} ${Math.abs(dif(i))})<br><small>${esc(i.nom)}</small></p>
+ <select onchange="investigar('${h.id}',${k},'causa',this.value);render()"><option value="">${PEND}</option>${CAUSAS.map(c=>`<option ${c===i.causa?'selected':''}>${c}</option>`).join('')}</select>
+ <input placeholder="Detalle de la investigación" value="${esc(i.nota)}" onchange="investigar('${h.id}',${k},'nota',this.value)">`:'').join('')}</details>`:''}<button class="b s" onclick="excel('${h.id}')">Descargar Excel</button></div>`}).join('')||'<div class="c">Aún no hay inventarios cerrados.</div>');
 }
-function excel(n){
- const h=D.hist[n],wb=XLSX.utils.book_new();
+function excel(id){
+ const h=HIST().find(x=>x.id===id),wb=XLSX.utils.book_new();
  XLSX.utils.book_append_sheet(wb,XLSX.utils.json_to_sheet(h.items.map(i=>({Código:i.sku,Producto:i.nom,Bsale:i.sis,Movimientos:i.aj,Esperado:i.sis+i.aj,Contado:final(i),Diferencia:dif(i),Causa:i.causa||(dif(i)?PEND:''),Detalle:i.nota}))),'Inventario');
  XLSX.writeFile(wb,`Inventario ${h.cat.replace(/[^\p{L}\p{N} ]/gu,'')} ${h.fin.slice(0,10).replace(/\//g,'-')}.xlsx`);
 }
 function datos(){
- $('main').innerHTML=`<div class="c"><details><summary><b>Qué categorías hay en cada bodega</b></summary>${[...new Set(D.prod.map(p=>p.cat))].sort().map((c,n)=>`<small>${esc(c)}</small><select onchange="asignar(${n},this.value)">${BODEGAS.map(b=>`<option ${bodegaDe(c)===b?'selected':''}>${b}</option>`).join('')}</select>`).join('')}</details></div>
+ $('main').innerHTML=`<div class="c"><h3>Cuenta</h3><small>${esc(user.email)} · Nube: ${online?'conectada ✓':'sin conexión'}</small><button class="b s" onclick="salir()">Cerrar sesión</button></div>${avisoLocal()}
+ <div class="c"><details><summary><b>Qué categorías hay en cada bodega</b></summary>${[...new Set(D.prod.map(p=>p.cat))].sort().map((c,n)=>`<small>${esc(c)}</small><select onchange="asignar(${n},this.value)">${BODEGAS.map(b=>`<option ${bodegaDe(c)===b?'selected':''}>${b}</option>`).join('')}</select>`).join('')}</details></div>
  <div class="c"><h3>1. Conexión con Bsale</h3><input id="url" placeholder="URL del Worker" value="${esc(CFG.url)}"><input id="key" type="password" placeholder="Clave de la app" value="${esc(CFG.key)}">
  <button class="b s" onclick="conectar(this)">Conectar</button><select id="bod" onchange="CFG.office=this.value;saveCfg()"><option value="${esc(CFG.office)}">${CFG.office?'Bodega guardada (ID '+esc(CFG.office)+')':'Primero toca Conectar'}</option></select>
  <button class="b" onclick="actualizar(this)">Actualizar stock desde Bsale</button></div><div class="c"><h3>Alternativa: cargar Excel</h3><input type="file" accept=".xlsx,.xls,.csv" onchange="leer(this.files[0])"><div id="map"></div><small>${D.prod.length} productos cargados ${D.fecha?'el '+esc(D.fecha):''}</small></div>
- <div class="c"><h3>2. Respaldo</h3><button class="b" onclick="respaldo()">Descargar respaldo</button><small>Restaurar respaldo:</small><input type="file" accept=".json" onchange="restaurar(this.files[0])"></div>`;
+ <div class="c"><h3>2. Respaldo</h3><small>Descarga todo el historial de la nube. Restaurar solo suma, no borra nada.</small><button class="b" onclick="respaldo()">Descargar respaldo</button><small>Restaurar respaldo:</small><input type="file" accept=".json" onchange="restaurar(this.files[0])"></div>`;
 }
 let filas=[];
 async function leer(f){
@@ -210,9 +350,27 @@ function importar(){
  D.prod=Object.values(m);D.fecha=hoy();save();render();
  alert(`${D.prod.length} productos importados.`+(malas?` ${malas} filas omitidas por stock vacío o no numérico: revísalas.`:''));
 }
-function respaldo(){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(D)],{type:'application/json'}));a.download='respaldo inventario.json';a.click()}
-async function restaurar(f){try{const x=JSON.parse(await f.text());if(!Array.isArray(x.prod)||!Array.isArray(x.hist)||!Array.isArray(x.mov))throw 0;if(confirm('Se reemplazarán los datos actuales. ¿Continuar?')){D=x;save();render()}}catch(e){alert('Archivo no válido')}}
-render();
+function respaldo(){
+ const data={ver:6,fecha:D.fecha,mapa:D.mapa,hist:[...HIST(),...D.hist],mov:[...MOV(),...D.mov]};
+ const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(data)],{type:'application/json'}));a.download='respaldo inventario.json';a.click();
+}
+async function restaurar(f){
+ if(!f)return;
+ try{
+  const x=JSON.parse(await f.text());
+  if(!Array.isArray(x.hist)||!Array.isArray(x.mov))throw 0;
+  let nh=0,nm=0;
+  x.hist.forEach(h=>{const id=h.id||hid(h);if(!H[id]&&!D.pend.some(p=>p.id===id)&&!D.hist.some(y=>(y.id||hid(y))===id)){D.hist.push({...h,id});nh++}});
+  x.mov.forEach(m=>{const id=m.id||mid(m);if(!M[id]&&!D.mov.some(y=>(y.id||mid(y))===id)){D.mov.push({...m,id});nm++}});
+  save();render();
+  alert(`Se sumaron ${nh} inventarios y ${nm} movimientos de este respaldo. No se borró nada. Toca "Subir a la nube" para dejarlos en la nube.`);
+ }catch(e){alert('Archivo no válido')}
+}
+
+/* ---------- Inicio ---------- */
+if(auth){
+ auth.onAuthStateChanged(u=>{user=u;estado='listo';if(u)iniciarNube();render()});
+}else render();
 </script>
 </body>
 </html>
