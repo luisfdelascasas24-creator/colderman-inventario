@@ -30,7 +30,7 @@ small{color:var(--g)}h3{margin:4px 0 8px}
 </style>
 </head>
 <body>
-<header>COLDERMAN<small>Control de inventario · versión 6 · historial en la nube</small></header>
+<header>COLDERMAN<small>Control de inventario · versión 7 · soluciones</small></header>
 <nav></nav>
 <main></main>
 <script>
@@ -72,10 +72,12 @@ function falloNube(e){
  render();
 }
 const nubeOk=()=>okH&&okM;
+let tUlt=0,rt=null;
+['pointerdown','keydown','change'].forEach(ev=>addEventListener(ev,()=>{tUlt=Date.now()},true));
 function refrescar(){
- const a=document.activeElement;
- if(a&&a.closest&&a.closest('main')&&/INPUT|SELECT|TEXTAREA/.test(a.tagName))return;
  if(tab==='contar'&&D.act)return;
+ const a=document.activeElement;
+ if((a&&a.closest&&a.closest('main')&&/INPUT|SELECT|TEXTAREA/.test(a.tagName))||Date.now()-tUlt<1200){clearTimeout(rt);rt=setTimeout(refrescar,1300);return}
  if(tab==='mov'){listaMov();return}
  render();
 }
@@ -187,6 +189,27 @@ const ajuste=sku=>MOV().filter(m=>m.sku===sku&&!m.cerrado).reduce((a,m)=>a+TIPOS
 const final=i=>(i.c2!==''&&i.c2!=null)?+i.c2:+i.c;
 const dif=i=>final(i)-(i.sis+(i.aj||0));
 const PEND='Pendiente de investigar';
+const SOLUCIONES=['Ajuste de inventario en Bsale','Producto encontrado (estaba mal ubicado)','Nota de crédito / devolución regularizada','Error de conteo corregido','Venta o despacho regularizado en Bsale','Reposición o ingreso registrado','Sin solución: se acepta la diferencia','Otra'];
+const resuelto=i=>i.estado==='resuelto';
+function resolver(id,k,on){
+ const h=HIST().find(x=>x.id===id),i=h.items[k];
+ if(on&&!i.sol)return alert('Elige la solución antes de marcar como resuelto');
+ const v=on?{estado:'resuelto',resPor:user.email,resFecha:hoy()}:{estado:'',resPor:'',resFecha:''};
+ const p=D.pend.find(x=>x.id===id);
+ if(p){Object.assign(p.items[k],v);save()}
+ else db.ref(`inventario/historial/${id}/items/${k}`).update(v).catch(falloNube);
+ render();
+}
+const TAGOK='<span class="tag" style="background:#e3f6ec;color:#1f7a4d">RESUELTO</span>';
+function bloque(h,i,k){
+ const r=resuelto(i),id=h.id;
+ return `<div style="border-top:1px solid var(--l);margin-top:10px;padding-top:8px"><b>${esc(i.sku)}</b> · esperado ${i.sis+(i.aj||0)}, contado ${final(i)} (${dif(i)>0?'sobra':'falta'} ${Math.abs(dif(i))}) ${r?TAGOK:''}<br><small>${esc(i.nom)}</small>
+ <select onchange="investigar('${id}',${k},'causa',this.value);render()"><option value="">${PEND}</option>${CAUSAS.map(c=>`<option ${c===i.causa?'selected':''}>${c}</option>`).join('')}</select>
+ <input placeholder="Detalle de la investigación" value="${esc(i.nota)}" onchange="investigar('${id}',${k},'nota',this.value)">
+ <select onchange="investigar('${id}',${k},'sol',this.value);render()"><option value="">Solución…</option>${SOLUCIONES.map(c=>`<option ${c===i.sol?'selected':''}>${c}</option>`).join('')}</select>
+ <input placeholder="Detalle de la solución (N° de ajuste, factura, etc.)" value="${esc(i.solNota)}" onchange="investigar('${id}',${k},'solNota',this.value)">
+ ${r?`<small>Resuelto el ${esc(i.resFecha)} por ${esc(i.resPor)}. La diferencia original queda registrada.</small><button class="b s" onclick="resolver('${id}',${k},false)">Reabrir</button>`:`<button class="b" onclick="resolver('${id}',${k},true)">Marcar como resuelto</button>`}</div>`;
+}
 
 /* ---------- Pantallas ---------- */
 const TABS={contar:'Contar',mov:'Movimientos',hist:'Historial',datos:'Datos'};
@@ -313,14 +336,14 @@ function hist(){
  const L=HIST(),veces={};L.forEach(h=>h.items.forEach(i=>{if(dif(i))veces[i.sku]=(veces[i.sku]||0)+1}));
  const rep=Object.entries(veces).filter(x=>x[1]>1).sort((a,b)=>b[1]-a[1]);
  $('main').innerHTML=avisoLocal()+(rep.length?`<div class="c mal"><b>Códigos que se repiten con diferencias</b><br>${rep.map(r=>`${esc(r[0])}: ${r[1]} veces`).join('<br>')}</div>`:'')+
- (L.map(h=>{const d=h.items.filter(dif),sin=D.pend.some(x=>x.id===h.id);return `<div class="c ${d.length?'mal':'ok'}"><b>${esc(h.cat)}</b> · ${esc(h.fin)} ${sin?'<span class="tag">SIN SUBIR A LA NUBE</span>':''}<br><small>${esc(h.quien)} · ${h.items.length} productos · ${d.length} con diferencia</small>
- ${d.length?`<details ontoggle="this.open?abiertos.add('${h.id}'):abiertos.delete('${h.id}')" ${abiertos.has(h.id)?'open':''}><summary><b>Investigar diferencias</b> (${d.filter(i=>!i.causa).length} pendientes)</summary>${h.items.map((i,k)=>dif(i)?`<p><b>${esc(i.sku)}</b> · esperado ${i.sis+i.aj}, contado ${final(i)} (${dif(i)>0?'sobra':'falta'} ${Math.abs(dif(i))})<br><small>${esc(i.nom)}</small></p>
- <select onchange="investigar('${h.id}',${k},'causa',this.value);render()"><option value="">${PEND}</option>${CAUSAS.map(c=>`<option ${c===i.causa?'selected':''}>${c}</option>`).join('')}</select>
- <input placeholder="Detalle de la investigación" value="${esc(i.nota)}" onchange="investigar('${h.id}',${k},'nota',this.value)">`:'').join('')}</details>`:''}<button class="b s" onclick="excel('${h.id}')">Descargar Excel</button></div>`}).join('')||'<div class="c">Aún no hay inventarios cerrados.</div>');
+ (L.map(h=>{
+  const d=h.items.filter(dif),sin=D.pend.some(x=>x.id===h.id),pend=d.filter(i=>!resuelto(i)).length;
+  return `<div class="c ${pend?'mal':'ok'}"><b>${esc(h.cat)}</b> · ${esc(h.fin)} ${sin?'<span class="tag">SIN SUBIR A LA NUBE</span>':''}${d.length&&!pend?TAGOK.replace('RESUELTO','DIFERENCIAS RESUELTAS'):''}<br><small>${esc(h.quien)} · ${h.items.length} productos · ${d.length} con diferencia${d.length?' · '+(d.length-pend)+' resueltas':''}</small>
+  ${d.length?`<details ontoggle="this.open?abiertos.add('${h.id}'):abiertos.delete('${h.id}')" ${abiertos.has(h.id)?'open':''}><summary><b>Investigar diferencias</b> (${pend} pendientes)</summary>${h.items.map((i,k)=>dif(i)?bloque(h,i,k):'').join('')}</details>`:''}<button class="b s" onclick="excel('${h.id}')">Descargar Excel</button></div>`}).join('')||'<div class="c">Aún no hay inventarios cerrados.</div>');
 }
 function excel(id){
  const h=HIST().find(x=>x.id===id),wb=XLSX.utils.book_new();
- XLSX.utils.book_append_sheet(wb,XLSX.utils.json_to_sheet(h.items.map(i=>({Código:i.sku,Producto:i.nom,Bsale:i.sis,Movimientos:i.aj,Esperado:i.sis+i.aj,Contado:final(i),Diferencia:dif(i),Causa:i.causa||(dif(i)?PEND:''),Detalle:i.nota}))),'Inventario');
+ XLSX.utils.book_append_sheet(wb,XLSX.utils.json_to_sheet(h.items.map(i=>({Código:i.sku,Producto:i.nom,Bsale:i.sis,Movimientos:i.aj,Esperado:i.sis+i.aj,Contado:final(i),Diferencia:dif(i),Causa:i.causa||(dif(i)?PEND:''),Detalle:i.nota,Estado:dif(i)?(resuelto(i)?'Resuelto':'Pendiente'):'',Solución:i.sol||'','Detalle solución':i.solNota||'','Resuelto por':i.resPor||'','Fecha resolución':i.resFecha||''}))),'Inventario');
  XLSX.writeFile(wb,`Inventario ${h.cat.replace(/[^\p{L}\p{N} ]/gu,'')} ${h.fin.slice(0,10).replace(/\//g,'-')}.xlsx`);
 }
 function datos(){
