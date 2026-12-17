@@ -30,7 +30,7 @@ small{color:var(--g)}h3{margin:4px 0 8px}
 </style>
 </head>
 <body>
-<header>COLDERMAN<small>Control de inventario · versión 7 · soluciones</small></header>
+<header>COLDERMAN<small>Control de inventario · versión 8 · bodegas guardadas</small></header>
 <nav></nav>
 <main></main>
 <script>
@@ -86,8 +86,12 @@ function saveCfg(){
  guardarCfgLocal();
  if(db&&user&&CFG.url&&CFG.key)db.ref('inventario/config').set({url:CFG.url,key:CFG.key,office:CFG.office||''}).catch(falloNube);
 }
-function guardarMapa(){
- if(db&&user)db.ref('inventario/mapa').set(Object.entries(D.mapa).map(([c,b])=>({c,b}))).catch(falloNube);
+const encK=k=>encodeURIComponent(k).replace(/\./g,'%2E');
+const decK=k=>{try{return decodeURIComponent(k)}catch(e){return k}};
+function guardarMapa(){}
+function subirMapa(obj){
+ const ups={};Object.entries(obj).forEach(([c,b])=>{ups[encK(c)]=b});
+ if(Object.keys(ups).length&&db&&user)db.ref('inventario/mapa2').update(ups).catch(falloNube);
 }
 function iniciarNube(){
  db.ref('.info/connected').on('value',s=>{online=!!s.val();if(online)syncPend()});
@@ -99,11 +103,17 @@ function iniciarNube(){
   else if(!cfgVisto&&CFG.url&&CFG.key)saveCfg();
   cfgVisto=true;
  },falloNube);
- db.ref('inventario/mapa').on('value',s=>{
-  const v=s.val();
-  if(v){D.mapa={};Object.values(v).forEach(x=>{D.mapa[x.c]=x.b});save();refrescar()}
-  else if(!mapaVisto&&Object.keys(D.mapa).length)guardarMapa();
-  mapaVisto=true;
+ db.ref('inventario/mapa2').on('value',async s=>{
+  const nube={};Object.entries(s.val()||{}).forEach(([k,b])=>{nube[decK(k)]=b});
+  if(!mapaVisto){
+   mapaVisto=true;
+   let viejo={};
+   try{const o=await db.ref('inventario/mapa').once('value');Object.values(o.val()||{}).forEach(x=>{if(x&&x.c)viejo[x.c]=x.b})}catch(e){}
+   const falta={};
+   Object.entries({...viejo,...D.mapa}).forEach(([c,b])=>{if(!(c in nube))falta[c]=b});
+   D.mapa={...falta,...nube};save();subirMapa(falta);refrescar();return;
+  }
+  D.mapa={...nube};save();refrescar();
  },falloNube);
 }
 function syncPend(){
@@ -184,7 +194,8 @@ const CAUSAS=['Sin explicación (investigar)','Error de conteo anterior','Despac
 const BODEGAS=['Compresores','Evaporadores','Herramientas','Condensadores','Equipos eléctricos','Sin asignar'];
 const DEF={'COMPRESOR':'Compresores','COMPRESORES':'Compresores','EVAPORADOR':'Evaporadores','EVAPORADORES':'Evaporadores','HERRAMIENTAS':'Herramientas','CONDENSADOR':'Condensadores','CONDENSADORES':'Condensadores','EQUIPO ELECTRICO':'Equipos eléctricos'};
 const bodegaDe=c=>(D.mapa||{})[c]||DEF[c.trim().toUpperCase()]||'Sin asignar';
-function asignar(n,b){const c=[...new Set(D.prod.map(p=>p.cat))].sort()[n];D.mapa={...D.mapa,[c]:b};save();guardarMapa()}
+let CATS=[];
+function asignar(n,b){const c=CATS[n];D.mapa={...D.mapa,[c]:b};save();if(db&&user)db.ref('inventario/mapa2/'+encK(c)).set(b).catch(falloNube)}
 const ajuste=sku=>MOV().filter(m=>m.sku===sku&&!m.cerrado).reduce((a,m)=>a+TIPOS[m.tipo][1]*m.cant,0);
 const final=i=>(i.c2!==''&&i.c2!=null)?+i.c2:+i.c;
 const dif=i=>final(i)-(i.sis+(i.aj||0));
@@ -346,9 +357,10 @@ function excel(id){
  XLSX.utils.book_append_sheet(wb,XLSX.utils.json_to_sheet(h.items.map(i=>({Código:i.sku,Producto:i.nom,Bsale:i.sis,Movimientos:i.aj,Esperado:i.sis+i.aj,Contado:final(i),Diferencia:dif(i),Causa:i.causa||(dif(i)?PEND:''),Detalle:i.nota,Estado:dif(i)?(resuelto(i)?'Resuelto':'Pendiente'):'',Solución:i.sol||'','Detalle solución':i.solNota||'','Resuelto por':i.resPor||'','Fecha resolución':i.resFecha||''}))),'Inventario');
  XLSX.writeFile(wb,`Inventario ${h.cat.replace(/[^\p{L}\p{N} ]/gu,'')} ${h.fin.slice(0,10).replace(/\//g,'-')}.xlsx`);
 }
+function CATS_SIN(){CATS=[...new Set(D.prod.map(p=>p.cat))].sort((a,b)=>(bodegaDe(a)==='Sin asignar'?0:1)-(bodegaDe(b)==='Sin asignar'?0:1)||a.localeCompare(b));return CATS.filter(c=>bodegaDe(c)==='Sin asignar').length}
 function datos(){
  $('main').innerHTML=`<div class="c"><h3>Cuenta</h3><small>${esc(user.email)} · Nube: ${online?'conectada ✓':'sin conexión'}</small><button class="b s" onclick="salir()">Cerrar sesión</button></div>${avisoLocal()}
- <div class="c"><details><summary><b>Qué categorías hay en cada bodega</b></summary>${[...new Set(D.prod.map(p=>p.cat))].sort().map((c,n)=>`<small>${esc(c)}</small><select onchange="asignar(${n},this.value)">${BODEGAS.map(b=>`<option ${bodegaDe(c)===b?'selected':''}>${b}</option>`).join('')}</select>`).join('')}</details></div>
+ <div class="c"><details ${CATS_SIN()?'open':''}><summary><b>Qué categorías hay en cada bodega</b> ${CATS_SIN()?`<span class="tag">${CATS_SIN()} SIN ASIGNAR</span>`:''}</summary>${CATS.map((c,n)=>`<small>${esc(c)} · ${D.prod.filter(p=>p.cat===c).length} productos</small><select onchange="asignar(${n},this.value)">${BODEGAS.map(b=>`<option ${bodegaDe(c)===b?'selected':''}>${b}</option>`).join('')}</select>`).join('')}</details></div>
  <div class="c"><h3>1. Conexión con Bsale</h3><input id="url" placeholder="URL del Worker" value="${esc(CFG.url)}"><input id="key" type="password" placeholder="Clave de la app" value="${esc(CFG.key)}">
  <button class="b s" onclick="conectar(this)">Conectar</button><select id="bod" onchange="CFG.office=this.value;saveCfg()"><option value="${esc(CFG.office)}">${CFG.office?'Bodega guardada (ID '+esc(CFG.office)+')':'Primero toca Conectar'}</option></select>
  <button class="b" onclick="actualizar(this)">Actualizar stock desde Bsale</button></div><div class="c"><h3>Alternativa: cargar Excel</h3><input type="file" accept=".xlsx,.xls,.csv" onchange="leer(this.files[0])"><div id="map"></div><small>${D.prod.length} productos cargados ${D.fecha?'el '+esc(D.fecha):''}</small></div>
